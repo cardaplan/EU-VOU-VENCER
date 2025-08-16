@@ -683,6 +683,13 @@
                     </div>
                 </div>
                 <div class="flex items-center space-x-3">
+                    <!-- Botão de refresh manual -->
+                    <button id="refresh-button" onclick="manualRefreshData()" class="p-2 rounded-lg transition-colors hover:bg-gray-50" title="Atualizar dados da planilha" style="color: var(--cor-primaria) !important;">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                        </svg>
+                    </button>
+                    
                     <div class="text-right cursor-pointer hover:bg-gray-50 p-2 rounded-lg transition-colors" onclick="openHoursModal()" id="hours-indicator" style="font-size: 0.85rem;">
                         <div class="flex items-center space-x-2">
                             <div id="status-dot" class="w-2 h-2 bg-green-500 rounded-full"></div>
@@ -1659,11 +1666,11 @@
         }
 
         // Function to load CSV data
-        async function loadCSVData(url) {
+        async function loadCSVData(url, forceRefresh = false) {
             try {
-                debugLog('Loading CSV from:', url);
+                debugLog('Loading CSV from:', url, forceRefresh ? '(force refresh)' : '');
                 
-                const csvText = await loadCSVTextWithCache(url, CSV_CACHE_TTL_MS);
+                const csvText = await loadCSVTextWithCache(url, CSV_CACHE_TTL_MS, { forceRefresh });
                 debugLog('CSV loaded:', csvText.length, 'chars');
                 
                 const parsedData = parseCSV(csvText);
@@ -2875,7 +2882,7 @@
         }
         
         // CSV caching utilities (30-minute TTL; stale-if-error)
-        const CSV_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos
+        const CSV_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos (reduzido para atualizações mais rápidas)
         const CSV_CACHE_PREFIX = 'csv_cache_v1::';
         const inFlightCSVRequests = new Map();
         
@@ -3023,10 +3030,12 @@
         }
 
         // Function to load all data
-        async function loadAllData() {
+        async function loadAllData(forceRefresh = false) {
             try {
-                showPreloader();
-                updateProgress(5);
+                if (!forceRefresh) {
+                    showPreloader();
+                    updateProgress(5);
+                }
                 
                 // Inicializar sistema de localStorage
                 if (typeof initializeStorageSystem === 'function') {
@@ -3035,7 +3044,7 @@
 
                 // Load configuration data first
                 infoLog('Loading configuration data...');
-                configData = await loadCSVData(CONFIG_CSV_URL);
+                configData = await loadCSVData(CONFIG_CSV_URL, forceRefresh);
                 appConfig = processConfigData(configData);
                 debugLog('Configuration loaded:', Object.keys(appConfig).length, 'sections');
                 
@@ -3053,19 +3062,19 @@
 
                 // Start remaining CSV fetches concurrently (preserve processing order below)
                 infoLog('Loading categories data...');
-                const categoriesPromise = loadCSVData(CATEGORIES_CSV_URL);
+                const categoriesPromise = loadCSVData(CATEGORIES_CSV_URL, forceRefresh);
 
                 infoLog('Loading menu items data...');
-                const menuItemsPromise = loadCSVData(MENU_CSV_URL);
+                const menuItemsPromise = loadCSVData(MENU_CSV_URL, forceRefresh);
 
                 infoLog('Loading hours data...');
-                const hoursPromise = loadCSVData(HOURS_CSV_URL);
+                const hoursPromise = loadCSVData(HOURS_CSV_URL, forceRefresh);
 
                 debugLog('🏠️ Loading neighborhoods data...');
-                const neighborhoodsPromise = loadCSVData(NEIGHBORHOODS_CSV_URL);
+                const neighborhoodsPromise = loadCSVData(NEIGHBORHOODS_CSV_URL, forceRefresh);
 
                 debugLog('🎟️ Loading coupons data...');
-                const couponsPromise = loadCSVData(COUPONS_CSV_URL);
+                const couponsPromise = loadCSVData(COUPONS_CSV_URL, forceRefresh);
 
                 // Await and process results in the original sequence
                 categoriesData = await categoriesPromise;
@@ -3153,8 +3162,14 @@
                 // Update operating hours display
                 updateOperatingHours();
                 
-                // Set up periodic updates for operating hours (every minute)
-                setInterval(updateOperatingHours, 60000);
+                        // Set up periodic updates for operating hours (every minute)
+        setInterval(() => updateOperatingHours(true), 60000);
+                
+                        // Set up automatic data refresh from spreadsheet (every 30 seconds)
+        setInterval(refreshAllDataFromSpreadsheet, 30000);
+        
+        // Set up network connectivity monitoring
+        setupNetworkMonitoring();
 
                 // Mark data as loaded
                 isDataLoaded = true;
@@ -11440,10 +11455,344 @@
             statusDot.className = 'w-2 h-2 rounded-full';
             statusDot.style.backgroundColor = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
         }
-        async function updateOperatingHours() {
+        // Function to refresh all data from spreadsheet automatically
+        async function refreshAllDataFromSpreadsheet() {
             try {
-                // Fetch CSV data via cache for stability
-                const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, CSV_CACHE_TTL_MS);
+                const timestamp = new Date().toLocaleTimeString('pt-BR');
+                debugLog('🔄 === ATUALIZAÇÃO AUTOMÁTICA DOS DADOS ===');
+                debugLog(`⏰ [${timestamp}] Iniciando refresh automático dos dados da planilha...`);
+                debugLog('📊 Verificando mudanças nas abas: Config, Categorias, Itens, Horários, Bairros, Cupons');
+                
+                // Check if data has actually changed before doing full refresh
+                const hasChanges = await checkForDataChanges();
+                
+                if (hasChanges) {
+                    debugLog('📊 Mudanças detectadas na planilha - fazendo refresh completo');
+                    debugLog('🔄 Atualizando: Configurações, Categorias, Itens, Horários, Bairros, Cupons');
+                    
+                    // Show update notification
+                    showUpdateNotification();
+                    
+                    // Refresh all data with force refresh
+                    await loadAllData(true);
+                    
+                    // Re-render the menu and UI components
+                    renderCategoryNavigation();
+                    renderMenu();
+                    
+                    // Update operating hours display with force refresh
+                    updateOperatingHours(true);
+                    
+                    debugLog('✅ Atualização automática concluída com sucesso!');
+                    debugLog('📋 Dados atualizados:');
+                    debugLog('   • Configurações da empresa');
+                    debugLog('   • Categorias do cardápio');
+                    debugLog('   • Itens do menu');
+                    debugLog('   • Horários de funcionamento');
+                    debugLog('   • Bairros e taxas de entrega');
+                    debugLog('   • Cupons de desconto');
+                } else {
+                    debugLog('📊 Nenhuma mudança detectada na planilha - mantendo dados atuais');
+                }
+                
+                debugLog('=== FIM ATUALIZAÇÃO AUTOMÁTICA ===');
+                
+            } catch (error) {
+                errorLog('❌ Erro durante atualização automática:', error);
+                // Don't show error to user, just log it
+            }
+        }
+
+        // Function to setup network connectivity monitoring
+        function setupNetworkMonitoring() {
+            try {
+                // Monitor online/offline status
+                window.addEventListener('online', () => {
+                    debugLog('🌐 Conexão restaurada - forçando refresh dos dados');
+                    // Force refresh when connection is restored
+                    setTimeout(() => {
+                        refreshAllDataFromSpreadsheet();
+                    }, 2000);
+                });
+                
+                window.addEventListener('offline', () => {
+                    debugLog('📡 Conexão perdida - mantendo dados em cache');
+                });
+                
+                // Monitor visibility changes (when user returns to tab)
+                document.addEventListener('visibilitychange', () => {
+                    if (!document.hidden) {
+                        debugLog('👁️ Usuário retornou à aba - verificando atualizações');
+                        // Check for updates when user returns to the tab
+                        setTimeout(() => {
+                            refreshAllDataFromSpreadsheet();
+                        }, 1000);
+                    }
+                });
+                
+                debugLog('✅ Monitoramento de rede configurado');
+                
+            } catch (error) {
+                errorLog('❌ Erro ao configurar monitoramento de rede:', error);
+            }
+        }
+
+        // Function to show update notification
+        function showUpdateNotification() {
+            try {
+                // Remove any existing notification
+                const existingNotification = document.getElementById('auto-update-notification');
+                if (existingNotification) {
+                    existingNotification.remove();
+                }
+                
+                // Create notification element
+                const notification = document.createElement('div');
+                notification.id = 'auto-update-notification';
+                notification.innerHTML = `
+                    <div class="flex items-center space-x-2">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                        </svg>
+                        <span>Dados atualizados automaticamente</span>
+                    </div>
+                `;
+                notification.style.cssText = `
+                    position: fixed;
+                    top: 20px;
+                    left: 50%;
+                    transform: translateX(-50%);
+                    background: var(--cor-sucesso);
+                    color: white;
+                    padding: 10px 20px;
+                    border-radius: 25px;
+                    z-index: 9999;
+                    font-size: 14px;
+                    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+                    animation: slideDown 0.3s ease-out;
+                `;
+                
+                // Add animation CSS
+                const style = document.createElement('style');
+                style.textContent = `
+                    @keyframes slideDown {
+                        from {
+                            transform: translateX(-50%) translateY(-100%);
+                            opacity: 0;
+                        }
+                        to {
+                            transform: translateX(-50%) translateY(0);
+                            opacity: 1;
+                        }
+                    }
+                `;
+                document.head.appendChild(style);
+                
+                document.body.appendChild(notification);
+                
+                // Remove notification after 3 seconds
+                setTimeout(() => {
+                    if (notification.parentNode) {
+                        notification.style.animation = 'slideUp 0.3s ease-in';
+                        notification.style.transform = 'translateX(-50%) translateY(-100%)';
+                        notification.style.opacity = '0';
+                        setTimeout(() => {
+                            if (notification.parentNode) {
+                                notification.parentNode.removeChild(notification);
+                            }
+                        }, 300);
+                    }
+                }, 3000);
+                
+            } catch (error) {
+                errorLog('Erro ao mostrar notificação de atualização:', error);
+            }
+        }
+
+        // Function to check if data has changed in the spreadsheet
+        async function checkForDataChanges() {
+            try {
+                const urls = [CONFIG_CSV_URL, CATEGORIES_CSV_URL, MENU_CSV_URL, HOURS_CSV_URL, NEIGHBORHOODS_CSV_URL, COUPONS_CSV_URL];
+                let hasChanges = false;
+                
+                for (const url of urls) {
+                    try {
+                        // Get current cached data
+                        const cached = readCSVCache(url);
+                        if (!cached) {
+                            debugLog('🆕 Cache não encontrado para:', url);
+                            hasChanges = true;
+                            continue;
+                        }
+                        
+                        // Fetch fresh data without cache
+                        const freshText = await fetchCSVNetwork(url, { cache: 'no-cache' });
+                        
+                        // Compare with cached data
+                        if (freshText !== cached.text) {
+                            debugLog('🔄 Mudança detectada em:', url);
+                            hasChanges = true;
+                        }
+                        
+                    } catch (error) {
+                        debugLog('⚠️ Erro ao verificar mudanças em:', url, error);
+                        // Assume there might be changes if we can't check
+                        hasChanges = true;
+                    }
+                }
+                
+                return hasChanges;
+                
+            } catch (error) {
+                errorLog('❌ Erro ao verificar mudanças nos dados:', error);
+                return true; // Assume there are changes if we can't check
+            }
+        }
+
+        // Function to show refresh button loading state
+        function showRefreshButtonLoading() {
+            const refreshButton = document.getElementById('refresh-button');
+            if (refreshButton) {
+                refreshButton.disabled = true;
+                refreshButton.style.opacity = '0.6';
+                refreshButton.style.cursor = 'not-allowed';
+                refreshButton.innerHTML = `
+                    <svg class="w-5 h-5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                    </svg>
+                `;
+            }
+        }
+
+        // Function to restore refresh button normal state
+        function restoreRefreshButton() {
+            const refreshButton = document.getElementById('refresh-button');
+            if (refreshButton) {
+                refreshButton.disabled = false;
+                refreshButton.style.opacity = '1';
+                refreshButton.style.cursor = 'pointer';
+                refreshButton.innerHTML = `
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                    </svg>
+                `;
+            }
+        }
+
+        // Function to manually refresh data (can be called by user)
+        async function manualRefreshData() {
+            try {
+                debugLog('🔄 === REFRESH MANUAL DOS DADOS ===');
+                debugLog('👆 Usuário solicitou refresh manual dos dados...');
+                
+                // Show loading state on refresh button
+                showRefreshButtonLoading();
+                
+                // Show a small loading indicator
+                const refreshIndicator = document.createElement('div');
+                refreshIndicator.id = 'refresh-indicator';
+                refreshIndicator.innerHTML = '🔄 Atualizando...';
+                refreshIndicator.style.cssText = `
+                    position: fixed;
+                    top: 20px;
+                    right: 20px;
+                    background: var(--cor-primaria);
+                    color: white;
+                    padding: 10px 15px;
+                    border-radius: 5px;
+                    z-index: 9999;
+                    font-size: 14px;
+                    box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+                `;
+                document.body.appendChild(refreshIndicator);
+                
+                // Refresh all data with force refresh
+                await loadAllData(true);
+                
+                // Re-render the menu and UI components
+                renderCategoryNavigation();
+                renderMenu();
+                
+                // Update operating hours display with force refresh
+                updateOperatingHours(true);
+                
+                // Remove loading indicator and show success message
+                if (refreshIndicator.parentNode) {
+                    refreshIndicator.parentNode.removeChild(refreshIndicator);
+                }
+                
+                // Show success message
+                const successIndicator = document.createElement('div');
+                successIndicator.innerHTML = '✅ Dados atualizados!';
+                successIndicator.style.cssText = `
+                    position: fixed;
+                    top: 20px;
+                    right: 20px;
+                    background: var(--cor-sucesso);
+                    color: white;
+                    padding: 10px 15px;
+                    border-radius: 5px;
+                    z-index: 9999;
+                    font-size: 14px;
+                    box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+                `;
+                document.body.appendChild(successIndicator);
+                
+                // Remove success message after 3 seconds
+                setTimeout(() => {
+                    if (successIndicator.parentNode) {
+                        successIndicator.parentNode.removeChild(successIndicator);
+                    }
+                }, 3000);
+                
+                debugLog('✅ Refresh manual concluído com sucesso!');
+                debugLog('=== FIM REFRESH MANUAL ===');
+                
+                // Restore refresh button
+                restoreRefreshButton();
+                
+            } catch (error) {
+                errorLog('❌ Erro durante refresh manual:', error);
+                
+                // Remove loading indicator if exists
+                const refreshIndicator = document.getElementById('refresh-indicator');
+                if (refreshIndicator && refreshIndicator.parentNode) {
+                    refreshIndicator.parentNode.removeChild(refreshIndicator);
+                }
+                
+                // Show error message
+                const errorIndicator = document.createElement('div');
+                errorIndicator.innerHTML = '❌ Erro ao atualizar dados';
+                errorIndicator.style.cssText = `
+                    position: fixed;
+                    top: 20px;
+                    right: 20px;
+                    background: var(--cor-erro);
+                    color: white;
+                    padding: 10px 15px;
+                    border-radius: 5px;
+                    z-index: 9999;
+                    font-size: 14px;
+                    box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+                `;
+                document.body.appendChild(errorIndicator);
+                
+                // Remove error message after 5 seconds
+                setTimeout(() => {
+                    if (errorIndicator.parentNode) {
+                        errorIndicator.parentNode.removeChild(errorIndicator);
+                    }
+                }, 5000);
+                
+                // Restore refresh button
+                restoreRefreshButton();
+            }
+        }
+
+        async function updateOperatingHours(forceRefresh = false) {
+            try {
+                // Fetch CSV data with option to force refresh
+                const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, CSV_CACHE_TTL_MS, { forceRefresh });
                 
                 // Parse CSV manually
                 const lines = csvText.trim().split('\n');
